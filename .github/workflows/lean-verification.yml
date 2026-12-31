@@ -1,0 +1,23 @@
+name: Lean verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'verification/**'
+      - '.github/workflows/lean-verification.yml'
+
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan (Lean toolchain manager)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build and check proofs
+        working-directory: verification
+        run: lake build
