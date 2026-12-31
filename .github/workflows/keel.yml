@@ -1,10 +1,11 @@
 name: Keel
 
 # Runs the Keel evidence ladder (R2 Lean proofs + R3 cargo checks + R0/R1
-# differential repro) on every PR. Requires one secret: KEEL_TOKEN, a
-# read-scoped token for Fast-Editor/keel (the engine is a separate private
-# repo). Without it the job skips cleanly so secret-less runs stay green.
-# Alternatively, make Fast-Editor/keel public and use a plain git clone.
+# differential repro) on every PR. The engine lives at github.com/Fast-Editor/keel.
+# The fetch step is best-effort: if the engine isn't reachable (private and no
+# KEEL_TOKEN secret), the job skips cleanly and stays green. It starts running
+# automatically once the engine is reachable — either Fast-Editor/keel is made
+# public, or a read-scoped KEEL_TOKEN secret is added. No further change needed.
 
 on:
   pull_request:
@@ -17,37 +18,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Gate on KEEL_TOKEN
-        id: gate
+      - name: Fetch Keel engine (best-effort)
+        id: fetch
+        continue-on-error: true
         env:
           KEEL_TOKEN: ${{ secrets.KEEL_TOKEN }}
         run: |
+          URL="https://github.com/Fast-Editor/keel"
           if [ -n "$KEEL_TOKEN" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::KEEL_TOKEN not set — skipping Keel. Add a read token for Fast-Editor/keel (or make it public) to enable."
+            URL="https://x-access-token:${KEEL_TOKEN}@github.com/Fast-Editor/keel"
           fi
+          git clone --depth 1 "$URL" "$RUNNER_TEMP/keel"
 
-      - name: Fetch Keel engine
-        if: steps.gate.outputs.ok == 'true'
-        run: git clone --depth 1 "https://x-access-token:${{ secrets.KEEL_TOKEN }}@github.com/Fast-Editor/keel" "$RUNNER_TEMP/keel"
+      - name: Note if engine unreachable
+        if: steps.fetch.outcome != 'success'
+        run: echo "::notice::Keel engine not reachable yet — make Fast-Editor/keel public or add a KEEL_TOKEN secret to enable the ladder. Skipping."
 
       - uses: actions/setup-node@v4
-        if: steps.gate.outputs.ok == 'true'
+        if: steps.fetch.outcome == 'success'
         with:
           node-version: "20"
 
       - name: Add clippy (for R3 checks)
-        if: steps.gate.outputs.ok == 'true'
+        if: steps.fetch.outcome == 'success'
         run: rustup component add clippy
 
       - name: Install Lean (elan)
-        if: steps.gate.outputs.ok == 'true'
+        if: steps.fetch.outcome == 'success'
         run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Keel run
-        if: steps.gate.outputs.ok == 'true'
+        if: steps.fetch.outcome == 'success'
         run: node "$RUNNER_TEMP/keel/bin/keel.mjs" run --repo .
