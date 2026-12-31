@@ -1,11 +1,8 @@
 name: Keel
 
 # Runs the Keel evidence ladder (R2 Lean proofs + R3 cargo checks + R0/R1
-# differential repro) on every PR. The engine lives at github.com/Fast-Editor/keel.
-# The fetch step is best-effort: if the engine isn't reachable (private and no
-# KEEL_TOKEN secret), the job skips cleanly and stays green. It starts running
-# automatically once the engine is reachable — either Fast-Editor/keel is made
-# public, or a read-scoped KEEL_TOKEN secret is added. No further change needed.
+# differential repro) on every PR, using the engine vendored at tools/keel/
+# (canonical source: github.com/Fast-Editor/keel). Self-contained.
 
 on:
   pull_request:
@@ -17,38 +14,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Fetch Keel engine (best-effort)
-        id: fetch
-        continue-on-error: true
-        env:
-          KEEL_TOKEN: ${{ secrets.KEEL_TOKEN }}
-        run: |
-          URL="https://github.com/Fast-Editor/keel"
-          if [ -n "$KEEL_TOKEN" ]; then
-            URL="https://x-access-token:${KEEL_TOKEN}@github.com/Fast-Editor/keel"
-          fi
-          git clone --depth 1 "$URL" "$RUNNER_TEMP/keel"
-
-      - name: Note if engine unreachable
-        if: steps.fetch.outcome != 'success'
-        run: echo "::notice::Keel engine not reachable yet — make Fast-Editor/keel public or add a KEEL_TOKEN secret to enable the ladder. Skipping."
-
       - uses: actions/setup-node@v4
-        if: steps.fetch.outcome == 'success'
         with:
           node-version: "20"
-
       - name: Add clippy (for R3 checks)
-        if: steps.fetch.outcome == 'success'
         run: rustup component add clippy
-
       - name: Install Lean (elan)
-        if: steps.fetch.outcome == 'success'
         run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
       - name: Keel run
-        if: steps.fetch.outcome == 'success'
-        run: node "$RUNNER_TEMP/keel/bin/keel.mjs" run --repo .
+        run: node tools/keel/bin/keel.mjs run --repo .
