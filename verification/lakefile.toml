@@ -1,0 +1,5 @@
+name = "keel-verification"
+defaultTargets = ["StopContract"]
+
+[[lean_lib]]
+name = "StopContract"
