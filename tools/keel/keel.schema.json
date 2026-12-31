@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "keel.yaml",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": true,
+  "properties": {
+    "version": { "type": "integer" },
+    "name": { "type": "string", "minLength": 1 },
+    "invariant": { "type": "string" },
+    "model": {
+      "type": "object",
+      "required": ["dir"],
+      "properties": {
+        "dir": { "type": "string", "minLength": 1 },
+        "build": { "type": "string", "default": "lake build" },
+        "properties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "kind": { "enum": ["proved", "witness"], "default": "proved" },
+              "claim": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "checks": { "$ref": "#/$defs/commands" },
+    "behavior": { "$ref": "#/$defs/commands" }
+  },
+  "$defs": {
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "run"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "run": { "type": "string", "minLength": 1 },
+          "optional": { "type": "boolean", "default": false }
+        }
+      }
+    }
+  }
+}
