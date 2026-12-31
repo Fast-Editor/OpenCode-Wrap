@@ -128,13 +128,14 @@ theorem noStop1 (s t : Text) (hs : s ≠ []) : NoStop s (applyStop1 s t) := by
         | cons a l => simp
       omega
 
-/-! ### The streaming path and its contract violation.
+/-! ### The PRE-FIX streaming path and its contract violation.
 
-  src/turn.rs `run_stream_chat` sends every backend delta to the client
-  immediately (`streamed` = the full backend text `t`), then only ever APPENDS
+  The original `run_stream_chat` sent every backend delta to the client
+  immediately (`streamed` = the full backend text `t`), then only ever APPENDED
   a tail: `if target.len() > streamed.len() && streamed.is_prefix_of(target)`.
   When truncation makes `target` SHORTER than `streamed`, that guard is false,
-  nothing is retracted, and the client keeps the untruncated text. -/
+  nothing is retracted, and the client keeps the untruncated text. This is the
+  behaviour `streaming_can_leak` (below) refutes, and the one the fix removes. -/
 
 def streamVisible1 (s t : Text) : Text :=
   let streamed := t
@@ -169,9 +170,48 @@ theorem streaming_can_leak :
       NoStop s (applyStop1 s t) ∧ ¬ NoStop s (streamVisible1 s t) :=
   ⟨stopSTOP, helloText, by decide, by decide, by decide⟩
 
+/-! ### The FIXED streaming path.
+
+  The fix (src/turn.rs) buffers deltas whenever `stop`/`max_tokens` is set, so
+  nothing is forwarded raw: the "already sent" baseline is empty and the client
+  receives exactly the reconciled (truncated) target. `reconcileTail` models the
+  Rust `reconcile_tail` helper — it can only ever *append*. -/
+
+/-- Rust `reconcile_tail(already_sent, target)`: the unsent suffix of `target`. -/
+def reconcileTail (alreadySent target : Text) : Option Text :=
+  if target.length > alreadySent.length ∧ alreadySent.isPrefixOf target = true then
+    some (target.drop alreadySent.length)
+  else
+    none
+
+/-- Fixed streaming (buffered): no raw deltas sent, so `alreadySent = []` and the
+    visible content is `alreadySent ++ reconcileTail alreadySent target`. -/
+def streamVisibleFixed (s t : Text) : Text :=
+  let target := applyStop1 s t
+  match reconcileTail [] target with
+  | some tail => [] ++ tail
+  | none      => []
+
+/-- The fixed streaming output equals the non-streaming output, exactly. -/
+theorem streamingFixed_eq_nonstreaming (s t : Text) :
+    streamVisibleFixed s t = applyStop1 s t := by
+  unfold streamVisibleFixed reconcileTail
+  generalize applyStop1 s t = target
+  cases target with
+  | nil => simp
+  | cons a l => simp [List.isPrefixOf]
+
+/-- Therefore the fixed streaming path upholds the stop contract — for all
+    texts and all non-empty stops. (The red `streaming_can_leak` turns green.) -/
+theorem streamingFixed_obeys (s t : Text) (hs : s ≠ []) :
+    NoStop s (streamVisibleFixed s t) := by
+  rw [streamingFixed_eq_nonstreaming]; exact noStop1 s t hs
+
 -- Provenance: confirm the headline results rest on no `sorry` / extra axioms.
 #print axioms noStop1
 #print axioms applyStop1_prefix
 #print axioms streaming_can_leak
+#print axioms streamingFixed_eq_nonstreaming
+#print axioms streamingFixed_obeys
 
 end Keel

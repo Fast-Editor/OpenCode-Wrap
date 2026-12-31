@@ -1,0 +1,32 @@
+version: 0
+name: opencode-wrap
+invariant: "A streamed response never shows text past the first stop sequence or the max_tokens budget — it matches what the non-streaming path would return."
+
+model:
+  dir: verification
+  build: lake build
+  properties:
+    - name: streamingFixed_obeys
+      kind: proved
+      claim: "Fixed streaming upholds the stop contract (no text past the first stop)."
+    - name: streamingFixed_eq_nonstreaming
+      kind: proved
+      claim: "Fixed streaming output equals the non-streaming truncated output."
+    - name: noStop1
+      kind: proved
+      claim: "The non-streaming path obeys the stop contract."
+    - name: streaming_can_leak
+      kind: witness
+      claim: "Regression witness: raw (pre-fix) streaming leaked text past the stop."
+
+checks:
+  - name: cargo test
+    run: cargo test --quiet
+  - name: clippy
+    run: cargo clippy --all-targets -- -D warnings
+
+behavior:
+  # Differential repro of the stop-leak. Hardened to FAIL (not vacuously pass)
+  # if the test is absent: grep requires a passing count in cargo's summary.
+  - name: "observed: streamed output equals non-streamed on stop"
+    run: "cargo test streaming_matches_nonstreaming_on_stop 2>&1 | grep -q 'result: ok. 1 passed'"

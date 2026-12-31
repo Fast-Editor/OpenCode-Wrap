@@ -27,7 +27,13 @@ and models the two code paths:
 | --- | --- | --- |
 | **Proved (model)** | `noStop1` | The non-streaming truncation (`applyStop1`) always satisfies the contract — for *every* text and *every* non-empty stop sequence. |
 | **Proved (model)** | `applyStop1_prefix` | The truncated output is always a prefix of the backend text (it never fabricates content). |
-| **Counterexample (machine-checked)** | `streaming_can_leak` | There exist inputs where the non-streaming path satisfies the contract but the **streaming** model (`streamVisible1`) violates it. |
+| **Counterexample (machine-checked)** | `streaming_can_leak` | There exist inputs where the non-streaming path satisfies the contract but the **pre-fix** streaming model (`streamVisible1`) violates it. |
+| **Proved (model)** | `streamingFixed_eq_nonstreaming` | The **fixed** streaming path (`streamVisibleFixed`, buffering + `reconcileTail`) delivers exactly the non-streaming output. |
+| **Proved (model)** | `streamingFixed_obeys` | Therefore the fixed streaming path upholds the stop contract — for every text and every non-empty stop. |
+
+The model keeps both the pre-fix path (`streamVisible1`, the regression witness
+`streaming_can_leak` refutes) and the post-fix path (`streamVisibleFixed`).
+`reconcileTail` mirrors the Rust `reconcile_tail` helper in `src/turn.rs`.
 
 The streaming model mirrors `run_stream_chat` in
 [`src/turn.rs`](../src/turn.rs): it emits every backend delta immediately and

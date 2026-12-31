@@ -835,6 +835,29 @@ fn sse_error(base: &Value, msg: String) -> String {
     )
 }
 
+/// Whether the streaming path must buffer deltas before forwarding them, so that
+/// `stop` / `max_tokens` truncation is applied before anything reaches the
+/// client. When false, raw deltas are safe to stream (no truncation can apply).
+fn stream_buffered(opts: &ChatOptions) -> bool {
+    opts.stop.is_some() || opts.max_tokens.is_some()
+}
+
+/// Content the streaming path still owes the client: the suffix of `target` that
+/// has not been sent yet. Returns `None` when nothing further should be emitted.
+///
+/// This can only ever *append* — it never represents un-sending already-delivered
+/// content, which is why the caller must buffer (not pre-send) whenever truncation
+/// could shorten the output. Modelled in Lean as `streamVisible1`
+/// (verification/StopContract.lean); `streaming_can_leak` there refutes the
+/// pre-fix behaviour of forwarding raw deltas and only appending.
+fn reconcile_tail<'a>(already_sent: &str, target: &'a str) -> Option<&'a str> {
+    if target.len() > already_sent.len() && target.starts_with(already_sent) {
+        Some(&target[already_sent.len()..])
+    } else {
+        None
+    }
+}
+
 async fn run_stream_chat(
     client: &OcoClient,
     prepared: PreparedTurn,
@@ -870,6 +893,11 @@ async fn run_stream_chat(
         };
         let session = SessionGuard::new(client.clone(), sid.clone());
 
+        // When truncation by `stop`/`max_tokens` could apply, buffer the backend
+        // deltas instead of forwarding them raw: the client must not receive
+        // content that truncation will later remove, because streamed chunks
+        // cannot be un-sent.
+        let buffered = stream_buffered(&prepared.chat_opts);
         let streamed = Arc::new(Mutex::new(String::new()));
         let streamed_ev = streamed.clone();
         let tx_ev = tx.clone();
@@ -884,9 +912,11 @@ async fn run_stream_chat(
                         return;
                     }
                     streamed.lock().await.push_str(&delta);
-                    let _ = tx
-                        .send(sse_chunk(&base, json!({ "content": delta }), None))
-                        .await;
+                    if !buffered {
+                        let _ = tx
+                            .send(sse_chunk(&base, json!({ "content": delta }), None))
+                            .await;
+                    }
                 });
             })
             .await,
@@ -942,8 +972,18 @@ async fn run_stream_chat(
         } else {
             limited.text.as_str()
         };
-        if target.len() > streamed_text.len() && target.starts_with(&streamed_text) {
-            let tail = &target[streamed_text.len()..];
+        // In buffered mode nothing was forwarded raw, so the "already sent"
+        // baseline is empty and we emit the whole truncated target. In raw mode
+        // (no truncation possible) the baseline is what was streamed, preserving
+        // incremental delivery. Either way `reconcile_tail` only appends, so the
+        // client can no longer receive text at or past a stop sequence.
+        // Verified in verification/StopContract.lean.
+        let already_sent: &str = if buffered && calls.is_empty() {
+            ""
+        } else {
+            streamed_text.as_str()
+        };
+        if let Some(tail) = reconcile_tail(already_sent, target) {
             for piece in char_chunks(tail, 500) {
                 tx.send(sse_chunk(&base, json!({ "content": piece }), None))
                     .await
@@ -1285,5 +1325,97 @@ mod tests {
     #[test]
     fn sse_done_frame() {
         assert_eq!(sse_done(), "data: [DONE]\n\n");
+    }
+
+    // --- Streaming stop-sequence contract (see verification/StopContract.lean) ---
+
+    fn opts_stop(stops: &[&str]) -> ChatOptions {
+        ChatOptions {
+            max_tokens: None,
+            stop: Some(stops.iter().map(|s| s.to_string()).collect()),
+            response_format: None,
+        }
+    }
+
+    /// The content the fixed streaming path makes visible to the client, as a
+    /// pure function of the backend text and options. Mirrors the reconciliation
+    /// in `run_stream_chat` and the Lean model `streamVisible1`.
+    fn stream_visible(text: &str, opts: &ChatOptions) -> String {
+        let limited = apply_stop_and_max_tokens(text, opts);
+        let target: &str = limited.text.as_str(); // no tool calls in these tests
+        let already_sent: &str = if stream_buffered(opts) { "" } else { text };
+        let mut out = already_sent.to_string();
+        if let Some(tail) = reconcile_tail(already_sent, target) {
+            out.push_str(tail);
+        }
+        out
+    }
+
+    #[test]
+    fn streaming_buffers_when_truncation_possible() {
+        assert!(stream_buffered(&opts_stop(&["STOP"])));
+        assert!(stream_buffered(&ChatOptions {
+            max_tokens: Some(16),
+            stop: None,
+            response_format: None,
+        }));
+        assert!(!stream_buffered(&ChatOptions {
+            max_tokens: None,
+            stop: None,
+            response_format: None,
+        }));
+    }
+
+    #[test]
+    fn reconcile_tail_only_appends() {
+        // normal case: append the unsent suffix
+        assert_eq!(reconcile_tail("hello ", "hello world"), Some("world"));
+        // nothing to add
+        assert_eq!(reconcile_tail("hello", "hello"), None);
+        // THE BUG: target is SHORTER than what was already sent -> cannot retract,
+        // so it (correctly) refuses rather than pretend. This is why pre-sending
+        // raw deltas leaks past a stop sequence.
+        assert_eq!(reconcile_tail("hello STOP world", "hello "), None);
+    }
+
+    #[test]
+    fn streaming_matches_nonstreaming_on_stop() {
+        let text = "hello STOP world";
+        let opts = opts_stop(&["STOP"]);
+        // non-streaming contract output
+        let non_streaming = apply_stop_and_max_tokens(text, &opts).text;
+        assert_eq!(non_streaming, "hello ");
+        // fixed streaming now delivers exactly the same thing...
+        let streaming = stream_visible(text, &opts);
+        assert_eq!(streaming, non_streaming);
+        // ...and never leaks the stop sequence (the property `streaming_can_leak`
+        // refutes for the pre-fix behaviour).
+        assert!(!streaming.contains("STOP"));
+    }
+
+    #[test]
+    fn streaming_matches_nonstreaming_on_max_tokens() {
+        let text = "abcdefghij";
+        let opts = ChatOptions {
+            max_tokens: Some(1), // ~4 chars in this wrapper's approximation
+            stop: None,
+            response_format: None,
+        };
+        assert_eq!(
+            stream_visible(text, &opts),
+            apply_stop_and_max_tokens(text, &opts).text
+        );
+    }
+
+    #[test]
+    fn streaming_passthrough_when_no_truncation() {
+        let text = "hello world";
+        let opts = ChatOptions {
+            max_tokens: None,
+            stop: None,
+            response_format: None,
+        };
+        // raw streaming preserved: client sees the full text, unchanged
+        assert_eq!(stream_visible(text, &opts), text);
     }
 }
